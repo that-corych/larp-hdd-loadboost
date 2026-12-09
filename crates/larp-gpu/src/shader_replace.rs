@@ -41,7 +41,7 @@
 //! interface is made from the console's layout and that file
 //! ([`without_translation`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -180,9 +180,7 @@ static UNTRANSLATED: AtomicU64 = AtomicU64::new(0);
 /// Programs replaced without a translation (an interface from the layout and the file).
 static WITHOUT: AtomicU64 = AtomicU64::new(0);
 
-/// What the folder [`open`] read holds, taken just before [`read`]: its path
-/// and every file of it and of its variant folders, by name and bytes
-/// ([`folder_identity`]).
+/// Identity of the replacement inputs actually consumed by [`open`].
 static READ_IDENTITY: OnceLock<[u8; 32]> = OnceLock::new();
 
 /// What identifies the replacements this run uses, for the pipelines' warm
@@ -207,35 +205,38 @@ pub(crate) fn identity() -> [u8; 32] {
     *hash.finalize().as_bytes()
 }
 
-/// The folder's path and its files and those of its variant folders
-/// ([`attach_variants`]), each by its path in the folder and its bytes, in
-/// sorted order; a file that does not read counts by its error's kind.
-fn folder_identity(dir: &Path) -> [u8; 32] {
-    let mut hash = blake3::Hasher::new();
-    let mut part = |bytes: &[u8]| {
-        hash.update(&(bytes.len() as u64).to_le_bytes());
-        hash.update(bytes);
-    };
-    part(dir.as_os_str().as_encoded_bytes());
-    for sub in ["", "heap-2097152", "nvidia-od", "nvidia-od/heap-2097152"] {
-        let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
-        let Ok(entries) = std::fs::read_dir(&at) else {
-            part(format!("{sub}: none").as_bytes());
-            continue;
-        };
-        let mut names: Vec<_> =
-            entries.flatten().filter(|e| e.path().is_file()).map(|e| e.file_name()).collect();
-        names.sort();
-        part(format!("{sub}: {}", names.len()).as_bytes());
-        for name in names {
-            part(name.as_encoded_bytes());
-            match std::fs::read(at.join(&name)) {
-                Ok(bytes) => part(&bytes),
-                Err(e) => part(format!("unreadable: {:?}", e.kind()).as_bytes()),
+/// Fingerprint the same bytes the parser sees. The base files and variants
+/// are visited in stable order. No second directory walk or file read is needed.
+struct Inputs(blake3::Hasher);
+
+impl Inputs {
+    fn new(dir: &Path) -> Self {
+        let mut inputs = Self(blake3::Hasher::new());
+        inputs.part(dir.as_os_str().as_encoded_bytes());
+        inputs
+    }
+
+    fn part(&mut self, bytes: &[u8]) {
+        self.0.update(&(bytes.len() as u64).to_le_bytes());
+        self.0.update(bytes);
+    }
+
+    fn read(&mut self, path: &Path) -> Result<Vec<u8>, String> {
+        self.part(path.as_os_str().as_encoded_bytes());
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                self.0.update(&[1]);
+                self.part(&bytes);
+                Ok(bytes)
+            }
+            Err(error) => {
+                // In particular, an unreadable .views declaration disables its
+                // base shader, whereas a missing declaration leaves it usable.
+                self.0.update(&[0]);
+                Err(format!("unreadable: {error}"))
             }
         }
     }
-    *hash.finalize().as_bytes()
 }
 
 /// The programs whose replacement in use picks structures from the view heap, by hash.
@@ -289,9 +290,10 @@ pub fn open() -> Result<(), String> {
                 return Ok(HashMap::new());
             }
             folder().and_then(|dir| {
-                // Before the files load: an edit while reading changes this, so it fails closed.
-                let _ = READ_IDENTITY.set(folder_identity(&dir));
-                read(&dir).map(compact)
+                let mut inputs = Inputs::new(&dir);
+                let files = read(&dir, &mut inputs)?;
+                let _ = READ_IDENTITY.set(*inputs.0.finalize().as_bytes());
+                Ok(compact(files))
             })
         })
         .as_ref()
@@ -419,8 +421,8 @@ fn checkout_build_output(cwd: &Path) -> Option<PathBuf> {
     (cwd.join("Cargo.toml").is_file() && built.is_dir()).then_some(built)
 }
 
-fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
-    let mut files = HashMap::new();
+fn read(dir: &Path, inputs: &mut Inputs) -> Result<BTreeMap<(String, &'static str), File>, String> {
+    let mut files = BTreeMap::new();
     let mut refused = 0u64;
     let entries = std::fs::read_dir(dir)
         .map_err(|e| format!("the replacement shaders' folder {} cannot be read: {e}", dir.display()))?;
@@ -433,7 +435,7 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     let (interfaces, paths): (Vec<PathBuf>, Vec<PathBuf>) =
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "interface"));
     for path in paths {
-        match load(&path) {
+        match load(&path, inputs) {
             Ok((key, file)) => {
                 files.insert(key, file);
             }
@@ -456,7 +458,7 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
                     key.0, key.1
                 ));
             }
-            let views = views(&path);
+            let views = views(&path, inputs);
             match views {
                 Ok((views, heap)) => {
                     let file = files.get_mut(&key).expect("checked above");
@@ -485,7 +487,7 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
                 if !files.contains_key(&key) {
                     return Err(format!("an interface with no usable {}.{}.dxil beside it", key.0, key.1));
                 }
-                let interface = read_interface(&path)?;
+                let interface = read_interface(&path, inputs)?;
                 files.get_mut(&key).expect("checked above").interface = Some(interface);
                 Ok(())
             });
@@ -494,7 +496,7 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
             tracing::warn!(file = %path.display(), "shader replacement interface refused: {why}");
         }
     }
-    attach_variants(dir, &mut files, &mut refused);
+    attach_variants(dir, &mut files, &mut refused, inputs);
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
         folder = %dir.display(),
@@ -510,11 +512,17 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     Ok(files)
 }
 
-fn load_variant(path: &Path, base: &File, label: &str, refused: &mut u64) -> Option<File> {
+fn load_variant(
+    path: &Path,
+    base: &File,
+    label: &str,
+    refused: &mut u64,
+    inputs: &mut Inputs,
+) -> Option<File> {
     if !path.is_file() {
         return None;
     }
-    match load(path) {
+    match load(path, inputs) {
         Ok((_, mut variant)) => {
             variant.views.clone_from(&base.views);
             variant.interface.clone_from(&base.interface);
@@ -530,7 +538,7 @@ fn load_variant(path: &Path, base: &File, label: &str, refused: &mut u64) -> Opt
 }
 
 fn compact(
-    files: HashMap<(String, &'static str), File>,
+    files: BTreeMap<(String, &'static str), File>,
 ) -> HashMap<(ReplacementHash, &'static str), File> {
     files
         .into_iter()
@@ -544,20 +552,26 @@ fn compact(
 
 /// A variant inherits the portable file's interface and structure views.
 /// Only installed replacements qualify, so removing one also removes its variant.
-fn attach_variants(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+fn attach_variants(
+    dir: &Path,
+    files: &mut BTreeMap<(String, &'static str), File>,
+    refused: &mut u64,
+    inputs: &mut Inputs,
+) {
     for file in files.values_mut() {
         let fname = file
             .path
             .file_name()
             .expect("loaded from the folder")
             .to_owned();
-        file.wide = load_variant(&dir.join("heap-2097152").join(&fname), file, "wide", refused).map(Box::new);
-        if let Some(mut od) = load_variant(&dir.join("nvidia-od").join(&fname), file, "-Od", refused) {
+        file.wide = load_variant(&dir.join("heap-2097152").join(&fname), file, "wide", refused, inputs).map(Box::new);
+        if let Some(mut od) = load_variant(&dir.join("nvidia-od").join(&fname), file, "-Od", refused, inputs) {
             od.wide = load_variant(
                 &dir.join("nvidia-od").join("heap-2097152").join(&fname),
                 file,
                 "-Od wide",
                 refused,
+                inputs,
             )
             .map(Box::new);
             file.od = Some(Box::new(od));
@@ -621,13 +635,38 @@ fn a_folder_of_hlsl_sources_reads_as_nothing_usable_and_its_names_give_the_hint(
     for name in ["002e93a6cc2aa355.compute.hlsl", "02737aba304c298a.compute.HLSL", "002e93a6cc2aa355.compute.views"] {
         std::fs::write(dir.join(name), b"// source, not a container").unwrap();
     }
-    let files = read(&dir).expect("a readable folder");
+    let files = read(&dir, &mut Inputs::new(&dir)).expect("a readable folder");
     let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect();
     paths.sort();
     let warning = nothing_usable(files.len(), &file_names(&paths));
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(files.is_empty());
     assert!(warning.is_some_and(|w| w.contains("2 HLSL sources") && w.contains("target\\shader-replace")));
+}
+
+/// A replacement edited between loading and publishing the manifest must be
+/// identified by the bytes that were parsed, including its sidecar declarations.
+#[cfg(test)]
+#[test]
+fn replacement_identity_follows_the_read_even_if_the_file_changes() {
+    let dir = std::env::temp_dir().join(format!("larp-shader-replace-identity-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("002e93a6cc2aa355.compute.views");
+    let read = || {
+        let mut inputs = Inputs::new(&dir);
+        let (_, heap) = views(&path, &mut inputs).unwrap();
+        (heap, inputs.0)
+    };
+    std::fs::write(&path, "0 0 0\nheap").unwrap();
+    let (heap, loaded) = read();
+    assert!(heap);
+    std::fs::write(&path, "0 0 0\n# no heap").unwrap();
+    let (heap, edited) = read();
+    assert!(!heap);
+    assert_ne!(loaded.finalize(), edited.finalize());
+    std::fs::write(&path, "0 0 0\nheap").unwrap();
+    assert_eq!(loaded.finalize(), read().1.finalize());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The (hash, stage name, stage) a file of the folder is for, by its name:
@@ -645,8 +684,8 @@ fn key(name: &str, suffix: &str) -> Option<(String, &'static str, ShaderKind)> {
 /// descriptor is 32 bytes), optionally followed by the word `positions`
 /// ([`View`]); and a line `heap` for a replacement that also picks
 /// structures from the view heap. Whether it has that line.
-fn views(path: &Path) -> Result<(Vec<View>, bool), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("unreadable: {e}"))?;
+fn views(path: &Path, inputs: &mut Inputs) -> Result<(Vec<View>, bool), String> {
+    let text = String::from_utf8(inputs.read(path)?).map_err(|e| format!("unreadable: {e}"))?;
     let mut views: Vec<View> = Vec::new();
     let mut heap = false;
     for (n, line) in text.lines().enumerate() {
@@ -692,8 +731,8 @@ fn views(path: &Path) -> Result<(Vec<View>, bool), String> {
 }
 
 /// What an `.interface` file declares ([`Interface`]).
-fn read_interface(path: &Path) -> Result<Interface, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("unreadable: {e}"))?;
+fn read_interface(path: &Path, inputs: &mut Inputs) -> Result<Interface, String> {
+    let text = String::from_utf8(inputs.read(path)?).map_err(|e| format!("unreadable: {e}"))?;
     let mut f = Interface::default();
     for (n, line) in text.lines().enumerate() {
         let line = line.split('#').next().unwrap_or_default().trim();
@@ -739,14 +778,14 @@ fn read_interface(path: &Path) -> Result<Interface, String> {
 
 /// A file of the folder: its key (hash, stage) and contents, or why it is
 /// refused.
-fn load(path: &Path) -> Result<((String, &'static str), File), String> {
+fn load(path: &Path, inputs: &mut Inputs) -> Result<((String, &'static str), File), String> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let Some((hash, stage, kind)) = key(name, ".dxil") else {
         return Err(
             "not named <16 lower-case hex digits>.<vertex|pixel|compute|mesh>.dxil (or .views, a declaration)".to_owned()
         );
     };
-    let mut bytes = std::fs::read(path).map_err(|e| format!("unreadable: {e}"))?;
+    let mut bytes = inputs.read(path)?;
     let c = Container::parse(&bytes).map_err(|e| format!("its container does not parse ({e})"))?;
     if c.size != bytes.len() {
         return Err(format!("{} bytes, its container {}", bytes.len(), c.size));
