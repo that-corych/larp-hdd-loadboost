@@ -10,6 +10,8 @@ On Windows, a pipeline cache on a rotational drive uses the previous run's draw 
 
 Replacement shaders and their declarations are fingerprinted during loading. This fork also integrates the CPU-side indirect draw optimization and the live F10 frame-cap fix. [Indirect draws](https://github.com/larpcity/larp/pull/3043) · [Frame cap](https://github.com/larpcity/larp/pull/3563)
 
+The Windows update includes `RTX5070-Gamepad.cmd` for Series S at 1080p with DLSS Balanced, Reflex and frame generation off. The host samples the active gamepad on a 4 ms target period. To keep decoded streaming data on a separate SSD, pass its cache root, e.g. `RTX5070-Gamepad.cmd -StreamCacheRoot "E:\LarpStream"`. This preset limits the decoded store to 4 GiB. The game, shader cache and saves use their existing locations.
+
 **LarpCity** is a modified version of [VIctory](https://github.com/Marvisak/VIctory), a
 compatibility layer that runs an Xbox Series title natively on Windows from
 files the user supplies. LarpCity is its own project: it is not CNF's original `larp` ("CNF-Larp", the base it started from, see [Credits](#credits-contributors--license)) and not one of the other forks (`larp-amd`, `VIda-LARP`, `larp-amd-linux`, Darner, ...). A current LarpCity build shows `LarpCity vX.Y.Z` after the game's title in the window's title bar (LarpCity releases before v1.2.4 showed `larp NN fps` with no version; a build you compile yourself shows `LarpCity dev`) and writes a `LarpCity ... larp build vX.Y.Z` line to its log at start. The program and its files keep their names: `larp.exe`, the `Larp\` folder, `settings.ini` and every `LARP_*` variable.
