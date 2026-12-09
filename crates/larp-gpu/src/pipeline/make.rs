@@ -473,7 +473,7 @@ fn refresh_drawn_commit_guard() {
     }
 }
 
-fn drawn_before(key: &str) -> bool {
+fn drawn_history() -> &'static std::collections::HashSet<String> {
     static DRAWN: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
     DRAWN
         .get_or_init(|| {
@@ -485,7 +485,6 @@ fn drawn_before(key: &str) -> bool {
             );
             drawn
         })
-        .contains(key)
 }
 
 /// The host pipeline [`Pending::make`] ends with for a pipeline, or `None`
@@ -549,7 +548,7 @@ fn kept_under_commit_guard(wanted: bool, commit_low: bool) -> bool {
 }
 
 fn keep_drawn_pipeline(key: &str) -> bool {
-    keep_drawn_pipelines_enabled() && !DRAWN_COMMIT_LOW.load(Ordering::Relaxed) && drawn_before(key)
+    keep_drawn_pipelines_enabled() && !DRAWN_COMMIT_LOW.load(Ordering::Relaxed) && drawn_history().contains(key)
 }
 
 /// Sets the startup policy before any host pipelines are created.
@@ -646,7 +645,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             super::created::note_quad(&base.key);
         }
         if !p.computes() {
-            // The next start keeps it resident once made ([`drawn_before`]).
+            // The next start keeps it resident once made ([`drawn_history`]).
             super::created::note_drawn(&p.key);
         }
     }
@@ -1296,18 +1295,64 @@ pub(crate) fn shared(p: Pending) -> Arc<Pending> {
     shared.get_or_insert_with(HashMap::new).entry(p.key.clone()).or_insert_with(|| Arc::new(p)).clone()
 }
 
+/// Set once before the title starts, using the volume of its draw history.
+static HISTORY_ON_HDD: OnceLock<bool> = OnceLock::new();
+
+pub fn configure_history_on_hdd(rotational: bool) {
+    let _ = HISTORY_ON_HDD.set(rotational);
+}
+
+/// On native Windows a spin disk can spend minutes recreating blobs that no
+/// draw ever requested. Opt back into exhaustive warming with an explicit
+/// residency setting. A preload run always builds the full catalog.
+fn warm_from_draw_history() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        if HISTORY_ON_HDD.get() != Some(&true)
+            || crate::host::on_wine()
+            || std::env::var_os("LARP_KEEP_DRAWN_PIPELINES").is_some()
+            || keep_graphics_pipelines()
+            || !keep_drawn_pipelines_enabled()
+            || !waits_for_all()
+            || pipeline_wait_budget().is_some()
+        {
+            return false;
+        }
+        let history = drawn_history();
+        let usable = history.iter().any(|key| key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()));
+        if usable {
+            tracing::info!(drawn = history.len(), "pipelines: warming from draw history on rotational storage");
+        }
+        usable
+    })
+}
+
+impl Pending {
+    /// Only speculative, ordinary graphics creations can wait for first use.
+    /// `ready` always queues a real request independently at REQUESTED priority.
+    fn defer_until_draw(&self, history: &std::collections::HashSet<String>) -> bool {
+        self.base.is_none() && !self.lasting() && !self.world.load(Ordering::Relaxed)
+            && self.needs_blob_only(false) && !history.contains(self.key())
+    }
+}
+
 /// Hands `p` to the workers unless it is queued or made, or one of its
 /// shaders is skipped (`LARP_SKIP_PIPELINES`).
-fn queue(p: &Arc<Pending>) {
+fn queue(p: &Arc<Pending>) -> bool {
     // One made and released already has its blob: its first draw makes it,
     // unless the title created it during its world's load: a blob on disk
     // is not a live pipeline, so that one is made and kept now.
     if queue_skips_warmed(p.warmed.load(Ordering::Relaxed), p.world.load(Ordering::Relaxed)) {
-        return;
+        return false;
+    }
+    if !PHASES_DONE.load(Ordering::Relaxed) && warm_from_draw_history() && p.defer_until_draw(drawn_history()) {
+        return false;
     }
     if super::skipped_shader(&p.shaders).is_none() && !p.shaders.is_empty() {
         start(p, QUEUED);
+        return true;
     }
+    false
 }
 
 /// Whether [`queue`] leaves a pipeline to its first draw: one warmed from
@@ -1465,14 +1510,14 @@ fn listed() {
         // passed over undescribed (`Pending::make`).
         super::manifest::load();
         let with_variant = super::created::quads();
-        let [mut queued, mut variants] = [0u64; 2];
+        let [mut listed, mut queued, mut variants] = [0u64; 3];
         // What is read here is also what the first save of the list needs
         // of the files (`super::created::seed`), so that the blobs' writer
         // does not read and key them again; only when both read whole.
         let read = super::blobs::dir().map(|dir| super::created::read_listed(dir, |pending| {
             let p = shared(pending);
-            queue(&p);
-            queued += 1;
+            listed += 1;
+            queued += u64::from(queue(&p));
             // `LARP_QUAD_PREWARM=1`: also every pipeline that can take the
             // quad sample mask (the title's dithered fade-in), not only those
             // an earlier run's draw asked a variant of. An unseen variant is
@@ -1507,7 +1552,7 @@ fn listed() {
             None => 0,
         };
         tracing::info!(
-            listed = queued + without_shader,
+            listed = listed + without_shader,
             queued,
             quad_mask_variants = variants,
             without_a_stored_shader = without_shader,
@@ -2742,6 +2787,25 @@ mod tests {
 
     fn drained(queue: &mut Queue) -> Vec<String> {
         std::iter::from_fn(|| queue.pop(0)).map(|p| p.shaders[0].hash.clone()).collect()
+    }
+
+    #[test]
+    fn history_warmup_defers_only_unrequested_ordinary_graphics() {
+        let p = pending("pixel", "unused");
+        let compute = pending("compute", "compute");
+        let bake = pending("pixel", crate::draw::BAKE_PIXEL_SHADERS[0]);
+        let drawn = pending("pixel", "drawn");
+        let history = std::collections::HashSet::from([drawn.key().to_owned()]);
+        assert!(p.defer_until_draw(&history));
+        assert!(!drawn.defer_until_draw(&history));
+        assert!(!compute.defer_until_draw(&history));
+        assert!(!bake.defer_until_draw(&history));
+        assert!(!Pending::quad_of(&drawn).defer_until_draw(&history));
+        p.world.store(true, Ordering::Relaxed);
+        assert!(!p.defer_until_draw(&history));
+        p.world.store(false, Ordering::Relaxed);
+        p.asked.store(1, Ordering::Relaxed);
+        assert!(!p.defer_until_draw(&history));
     }
 
     #[test]

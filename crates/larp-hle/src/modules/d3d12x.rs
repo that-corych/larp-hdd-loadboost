@@ -39,6 +39,9 @@ fn host_gpu_failed(what: &str) -> ! {
 /// `pipelines` (beside it, `<cache>/pipelines`, unless the user names
 /// another folder: `LARP_PIPELINE_CACHE_DIR`).
 pub fn use_shader_cache(dir: std::path::PathBuf, pipelines: std::path::PathBuf) {
+    let rotational = std::fs::File::open(pipelines.join("drawn-pipelines.txt")).ok()
+        .and_then(|file| super::dstorage::seek_penalty(&file)) == Some(true);
+    larp_gpu::pipeline::configure_history_on_hdd(rotational);
     larp_gpu::pipeline::use_pipeline_cache(pipelines);
     larp_gpu::shader_cache::use_shader_cache(dir);
 }
