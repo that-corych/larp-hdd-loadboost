@@ -11,6 +11,7 @@ pub fn run(
     execute: bool,
     console: Option<Console>,
     stream_budget: Option<u64>,
+    stream_cache_root: Option<&Path>,
     card_budget: Option<u64>,
     title_args: &[String],
 ) -> Result<()> {
@@ -47,8 +48,11 @@ pub fn run(
     larp_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?, pipelines_dir(&cfg, &settings)?);
     // Our replacement shaders, before the title starts.
     larp_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
-    // DirectStorage's decoded results, beside the translations.
-    larp_hle::modules::dstorage::use_cache(cfg.cache_subdir("dstorage")?);
+    let stream_cache = match stream_cache_root {
+        Some(root) => larp_core::config::cache_dir_at(&root.join("dstorage"))?,
+        None => cfg.cache_subdir("dstorage")?,
+    };
+    larp_hle::modules::dstorage::use_cache(stream_cache);
     // Keep an owner in this scope until the watchdog guard has joined its worker.
     let image = Arc::new(larp_loader::load(&prepared, &images)?);
     // The title's watchdog is fed while a draw or dispatch waits for its

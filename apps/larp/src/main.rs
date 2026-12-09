@@ -153,6 +153,10 @@ enum Command {
         /// only; the title drops levels to fit.
         #[arg(long, value_name = "MB", value_parser = parse_budget_mb)]
         stream_budget: Option<u64>,
+        /// Root on a fast drive for decoded streaming assets. The layer uses
+        /// its dstorage subfolder. Other caches and saves keep their paths.
+        #[arg(long, value_name = "DIRECTORY")]
+        stream_cache_root: Option<PathBuf>,
         /// The budget of the card's memory the layer goes by, in MB, in
         /// place of the system's where it is lower: for a card other
         /// programs share, or to run as a smaller card.
@@ -256,6 +260,7 @@ fn main() -> Result<()> {
             execute,
             console,
             stream_budget,
+            stream_cache_root,
             card_budget,
             title_args,
         } => {
@@ -287,6 +292,7 @@ fn main() -> Result<()> {
                 execute,
                 console,
                 stream_budget,
+                stream_cache_root.as_deref(),
                 card_budget,
                 &title_args,
             )
@@ -311,6 +317,16 @@ fn main() -> Result<()> {
 mod tests {
     use super::{describe_game_dir, parse_budget_mb, Cli};
     use clap::Parser;
+
+    #[test]
+    fn streaming_cache_root_and_title_arguments_remain_separate() {
+        let cli = Cli::try_parse_from([
+            "larp", "run", "game.exe", "--stream-cache-root", "fast disk", "--", "-skipToIIS",
+        ]).unwrap();
+        let super::Command::Run { stream_cache_root, title_args, .. } = cli.command else { panic!("expected run") };
+        assert_eq!(stream_cache_root.as_deref(), Some(std::path::Path::new("fast disk")));
+        assert_eq!(title_args, ["-skipToIIS"]);
+    }
 
     #[test]
     fn budget_parser_accepts_positive_values_without_shift_overflow() {
