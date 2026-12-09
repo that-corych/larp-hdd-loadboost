@@ -4,6 +4,12 @@
 [![Latest Release](https://img.shields.io/github/v/release/larpcity/larp?label=latest%20stable)](https://github.com/larpcity/larp/releases/latest)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
+### HDD and RTX 5070 fork
+
+On Windows, a pipeline cache on a rotational drive uses the previous run's draw history to select graphics pipelines for startup. Compute pipelines, one-time bake passes and requested variants still warm in advance. A first visit to a scene can compile an unseen pipeline at its first draw. An empty history uses full warmup. Set `LARP_KEEP_DRAWN_PIPELINES=1` to request full warmup explicitly. [Pipeline settings](docs/environment-variables.md)
+
+Replacement shaders and their declarations are fingerprinted during loading. This fork also integrates the CPU-side indirect draw optimization and the live F10 frame-cap fix. [Indirect draws](https://github.com/larpcity/larp/pull/3043) · [Frame cap](https://github.com/larpcity/larp/pull/3563)
+
 **LarpCity** is a modified version of [VIctory](https://github.com/Marvisak/VIctory), a
 compatibility layer that runs an Xbox Series title natively on Windows from
 files the user supplies. LarpCity is its own project: it is not CNF's original `larp` ("CNF-Larp", the base it started from, see [Credits](#credits-contributors--license)) and not one of the other forks (`larp-amd`, `VIda-LARP`, `larp-amd-linux`, Darner, ...). A current LarpCity build shows `LarpCity vX.Y.Z` after the game's title in the window's title bar (LarpCity releases before v1.2.4 showed `larp NN fps` with no version; a build you compile yourself shows `LarpCity dev`) and writes a `LarpCity ... larp build vX.Y.Z` line to its log at start. The program and its files keep their names: `larp.exe`, the `Larp\` folder, `settings.ini` and every `LARP_*` variable.
