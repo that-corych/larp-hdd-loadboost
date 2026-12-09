@@ -209,6 +209,22 @@ const DEVICES: usize = PADS + 2;
 const HISTORY: usize = 32;
 const POLL: Duration = Duration::from_millis(8);
 
+/// Keep the pad sampling period independent of the time the host spent reading
+/// devices. After an overrun yield before sampling again.
+fn input_poll_delay(keys_active: bool, spent: Duration) -> Duration {
+    if keys_active { return POLL; }
+    Duration::from_millis(4).saturating_sub(spent).max(Duration::from_millis(1))
+}
+
+#[test]
+fn gamepad_poll_accounts_for_host_time_without_spinning() {
+    let ms = Duration::from_millis;
+    assert_eq!(input_poll_delay(false, ms(0)), ms(4));
+    assert_eq!(input_poll_delay(false, ms(1)), ms(3));
+    assert_eq!(input_poll_delay(false, ms(12)), ms(1));
+    assert_eq!(input_poll_delay(true, ms(1)), POLL);
+}
+
 /// The keyboard's stand-in gamepad (virtual key, button); README lists it.
 /// Sticks: W/A/S/D left, I/J/K/L right; triggers Z and C.
 const FALLBACK_BUTTONS: [(u8, u32); 14] = [
@@ -895,9 +911,12 @@ impl Hub {
         std::thread::spawn(move || {
             larp_tracy::thread_name("gameinput: poll");
             super::placement::title_thread();
+            let mut delay = POLL;
             loop {
-                std::thread::sleep(POLL);
+                std::thread::sleep(delay);
+                let begin = Instant::now();
                 hub.poll();
+                delay = input_poll_delay(maps_keys(), begin.elapsed());
             }
         });
         std::thread::spawn(move || {
