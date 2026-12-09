@@ -10,7 +10,9 @@ On Windows, a pipeline cache on a rotational drive uses the previous run's draw 
 
 Replacement shaders and their declarations are fingerprinted during loading. This fork also integrates the CPU-side indirect draw optimization and the live F10 frame-cap fix. [Indirect draws](https://github.com/larpcity/larp/pull/3043) · [Frame cap](https://github.com/larpcity/larp/pull/3563)
 
-Install the updated `bin/larp.exe` and `bin/shader-replace` in your existing Windows package. Start the game with its original `series-s.cmd` or `series-x.cmd`. Both use the same executable and support gamepads. For a lower-latency profile, select DLSS Balanced, enable Reflex and turn frame generation off in F10. The active gamepad has a 4 ms target polling period.
+Install the updated `bin/larp.exe` and `bin/shader-replace` in your existing Windows package. Start the game with its original `series-s.cmd` or `series-x.cmd`. Both use the same executable and support gamepads. For low-latency play, enable Reflex and turn frame generation off in F10. The active gamepad has a 4 ms target polling period.
+
+On the tested RTX 5070 in Series S at 1920×1080, DLSS Balanced rendered at 1120×624 and the GPU hung on world entry twice. Setting the DLSS mode to `default` rendered at 960×544 and the game entered the world. The second hang and the successful run both used a 2048 MiB NVIDIA shader heap.
 
 **LarpCity** is a modified version of [VIctory](https://github.com/Marvisak/VIctory), a
 compatibility layer that runs an Xbox Series title natively on Windows from

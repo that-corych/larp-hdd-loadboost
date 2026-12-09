@@ -31,7 +31,6 @@ $env:LARP_FRAME_GENERATION = 'off'
 $env:LARP_REFLEX = 'on'
 $env:LARP_REFLEX_SLEEP = '1'
 $env:LARP_UPSCALER = 'dlss'
-$env:LARP_UPSCALER_SCALE = 'balanced'
 Remove-Item Env:LARP_INPUT_SCRIPT -ErrorAction SilentlyContinue
 
 $launchArgs = @('run', $title, '--console', 'series-s', '--execute')
@@ -52,7 +51,7 @@ $launchArgs += @('--', '-skipToIIS')
 if ($Check) {
     Write-Output "Executable: $engine"
     Write-Output "Title: $title"
-    Write-Output "Input: $env:LARP_CONTROLS / 1080p / DLSS $env:LARP_UPSCALER_SCALE / Reflex $env:LARP_REFLEX / FG $env:LARP_FRAME_GENERATION"
+    Write-Output "Input: $env:LARP_CONTROLS / 1080p / DLSS / Reflex $env:LARP_REFLEX / FG $env:LARP_FRAME_GENERATION"
     Write-Output "Cache: $CacheRoot"
     if ($StreamCacheRoot) { Write-Output "Decoded streaming cache: $StreamCacheRoot\dstorage (4 GiB)" }
     return
