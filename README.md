@@ -10,7 +10,7 @@ On Windows, a pipeline cache on a rotational drive uses the previous run's draw 
 
 Replacement shaders and their declarations are fingerprinted during loading. This fork also integrates the CPU-side indirect draw optimization and the live F10 frame-cap fix. [Indirect draws](https://github.com/larpcity/larp/pull/3043) · [Frame cap](https://github.com/larpcity/larp/pull/3563)
 
-The Windows update includes `RTX5070-Gamepad.cmd` for Series S at 1080p with DLSS Balanced, Reflex and frame generation off. The host samples the active gamepad on a 4 ms target period. To keep decoded streaming data on a separate SSD, pass its cache root, e.g. `RTX5070-Gamepad.cmd -StreamCacheRoot "E:\LarpStream"`. This preset limits the decoded store to 4 GiB. The game, shader cache and saves use their existing locations.
+Install the updated `bin/larp.exe` and `bin/shader-replace` in your existing Windows package. Start the game with its original `series-s.cmd` or `series-x.cmd`. Both use the same executable and support gamepads. For a lower-latency profile, select DLSS Balanced, enable Reflex and turn frame generation off in F10. The active gamepad has a 4 ms target polling period.
 
 **LarpCity** is a modified version of [VIctory](https://github.com/Marvisak/VIctory), a
 compatibility layer that runs an Xbox Series title natively on Windows from
